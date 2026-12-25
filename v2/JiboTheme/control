@@ -1,0 +1,9 @@
+Package: com.jiboteng.jibothemes
+Name: 季伯主题
+Version: 1.0.0
+Architecture: iphoneos-arm64
+Description: 微信图标/界面主题引擎。导入 .jbt 主题包即换皮肤，支持图标、图片、颜色、染色四层替换；底栏四宫格单独兜底；内置资源抓取器，可一键导出你手机微信的真实资源名，用于制作主题包。
+Maintainer: 季伯腾
+Author: 季伯腾
+Section: Tweaks
+Depends: mobilesubstrate (>= 0.9.5000), firmware (>= 15.0)
