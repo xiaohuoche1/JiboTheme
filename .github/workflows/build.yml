@@ -11,14 +11,16 @@ on:
 jobs:
   build:
     name: 编译 季伯主题 · ${{ matrix.scheme }}
-    runs-on: macos-14
+    runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
         include:
+          # 无根（Dopamine / palera1n rootless）→ 官方 Theos
           - scheme: rootless
             theos: https://github.com/theos/theos.git
             theos_key: official
+          # 隐根（roothide）→ roothide/theos
           - scheme: roothide
             theos: https://github.com/roothide/theos.git
             theos_key: roothide
@@ -30,80 +32,85 @@ jobs:
       - name: 环境信息
         run: |
           uname -a
-          xcodebuild -version
-          sw_vers
           python3 --version
           echo "scheme=${{ matrix.scheme }}  theos=${{ matrix.theos_key }}"
 
-      # ---------- 准备示例主题（CI 现场生成 PNG，避免往仓库塞二进制）----------
+      # ---------- 生成示例主题（CI 现场跑，二进制不进仓库）----------
       - name: 生成示例主题
         run: |
           set -e
           python3 v2/themes/gen_demo_images.py
           python3 v2/tools/jbt.py check v2/themes/demo-green
           python3 v2/tools/jbt.py pack v2/themes/demo-green /tmp/jibo-green.jbt
-          echo "--- 放进 layout（随包安装）---"
           DEST="v2/JiboTheme/layout/var/mobile/Library/JiboTheme/themes/jibo-green"
           mkdir -p "$DEST"
           cp -R v2/themes/demo-green/. "$DEST/"
-          find "$DEST" -type f | wc -l
+          echo "layout 内主题文件数：$(find "$DEST" -type f | wc -l)"
 
-      # ---------- 生成图标 ----------
       - name: 生成插件图标
         run: |
           set -e
-          if [ -f v2/tools/gen_icon.py ]; then
-            python3 v2/tools/gen_icon.py
-            cp -f v2/JiboTheme/Resources/icon.png v2/JiboTheme/Prefs/icon.png
-            ls -la v2/JiboTheme/Prefs/*.png || true
-          else
-            echo "无 gen_icon.py，跳过（图标可选）"
-          fi
+          python3 v2/tools/gen_icon.py
+          cp -f v2/JiboTheme/Resources/icon.png v2/JiboTheme/Prefs/icon.png
+          cp -f v2/JiboTheme/Resources/icon_29.png v2/JiboTheme/Prefs/icon_29.png 2>/dev/null || true
+          cp -f v2/JiboTheme/Resources/icon_58.png v2/JiboTheme/Prefs/icon_58.png 2>/dev/null || true
+          ls -la v2/JiboTheme/Prefs/*.png
 
-      # ---------- Theos ----------
+      # ---------- 系统依赖 ----------
+      - name: 安装系统依赖
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq \
+            make git curl unzip xz-utils dpkg-dev fakeroot \
+            libssl-dev libplist-utils 2>&1 | tail -3
+
+      # ---------- Theos + Linux iOS 工具链 + SDK ----------
       - name: 缓存 Theos
         id: theos-cache
         uses: actions/cache@v4
         with:
-          path: /opt/theos
+          path: ~/theos
           key: theos-${{ matrix.theos_key }}-${{ runner.os }}-v2
 
-      - name: 安装 Theos（${{ matrix.theos_key }}）
+      - name: 安装 Theos 与工具链（${{ matrix.theos_key }}）
         if: steps.theos-cache.outputs.cache-hit != 'true'
         run: |
           set -e
-          sudo rm -rf /opt/theos
-          sudo mkdir -p /opt/theos
-          sudo chown -R "$(id -u):$(id -g)" /opt/theos
-          git clone --recursive --depth 1 ${{ matrix.theos }} /opt/theos
-          echo "Theos HEAD: $(git -C /opt/theos rev-parse --short HEAD)"
+          export THEOS=$HOME/theos
+          rm -rf "$THEOS"
+          git clone --recursive --depth 1 ${{ matrix.theos }} "$THEOS"
+          echo "Theos HEAD: $(git -C "$THEOS" rev-parse --short HEAD)"
 
-      - name: 安装 SDK 与工具
-        if: steps.theos-cache.outputs.cache-hit != 'true'
-        run: |
-          set -e
-          brew install ldid xz || true
-          cd /opt/theos
-          mkdir -p sdks
-          if [ ! -d sdks/iPhoneOS16.5.sdk ]; then
-            curl -fsSL -o /tmp/sdks.zip https://github.com/theos/sdks/archive/master.zip
-            unzip -q /tmp/sdks.zip -d /tmp
-            cp -R /tmp/sdks-master/*.sdk sdks/ 2>/dev/null || true
-          fi
-          ls sdks/ | head -20
+          # SDK
+          curl -L --retry 3 -o /tmp/sdks.zip https://github.com/theos/sdks/archive/master.zip
+          unzip -q /tmp/sdks.zip -d /tmp
+          mkdir -p "$THEOS/sdks"
+          cp -R /tmp/sdks-master/*.sdk "$THEOS/sdks/" 2>/dev/null || true
+          echo "SDK: $(ls "$THEOS/sdks" | tr '\n' ' ')"
+
+          # Linux iOS 工具链（含 clang + ldid 替代）
+          mkdir -p "$THEOS/toolchain"
+          curl -L --retry 3 \
+            -o /tmp/tc.tar.xz \
+            https://github.com/L1ghtmann/llvm-project/releases/latest/download/iOSToolchain-x86_64.tar.xz
+          tar -xJf /tmp/tc.tar.xz -C "$THEOS/toolchain/"
+          ls "$THEOS/toolchain/"
+          "$THEOS/toolchain/linux/iphone/bin/clang" --version | head -3
 
       - name: 校验环境
         run: |
           set -e
-          export THEOS=/opt/theos
+          export THEOS=$HOME/theos
           echo "THEOS=$THEOS"
-          ls "$THEOS/sdks/" || true
-          which ldid || brew install ldid
+          ls "$THEOS/sdks" || true
+          ls "$THEOS/toolchain/linux/iphone/bin/" | head -20
+          echo "--- makefiles ---"
+          ls "$THEOS/makefiles/" | head
 
       # ---------- 编译 ----------
       - name: 编译 · ${{ matrix.scheme }}
         env:
-          THEOS: /opt/theos
+          THEOS: /home/runner/theos
         run: |
           set -eo pipefail
           cd v2/JiboTheme
@@ -113,7 +120,7 @@ jobs:
             THEOS_PACKAGE_DEBUG=0 \
             FINALPACKAGE=1 \
             DEBUG=0 \
-            -j"$(sysctl -n hw.ncpu)" 2>&1 | tee /tmp/build.log | tail -80
+            -j"$(nproc)" 2>&1 | tee /tmp/build.log | tail -100
           echo "--- 产物 ---"
           find packages -name '*.deb' -exec ls -lh {} \;
 
@@ -128,27 +135,35 @@ jobs:
           dst="out/JiboTheme-${ver}-${{ matrix.scheme }}.deb"
           cp "$deb" "$dst"
           ls -lh "$dst"
-          SUB="$(pwd)/$dst"
-          mkdir -p /tmp/x && cd /tmp/x && rm -rf ./*
-          ar x "$SUB"
+          echo "--- control ---"
+          dpkg-deb -I "$dst" | head -20
           echo "--- 包内关键文件 ---"
-          for f in data.tar.*; do
-            [ -f "$f" ] || continue
-            tar -tf "$f" | grep -E 'dylib|Info.plist|control$|JiboThemePrefs$|\.jbt' | head -30
-            tar -xf "$f" 2>/dev/null || true
-          done
+          dpkg-deb -c "$dst" | grep -E 'dylib|Info.plist|control$|JiboThemePrefs$' | head -25
           echo "--- 架构校验 ---"
+          mkdir -p /tmp/x && cd /tmp/x && rm -rf ./*
+          dpkg-deb -x "/github/workspace/$dst" . 2>/dev/null || dpkg-deb -x "$dst" . 2>/dev/null || true
           find . -name '*.dylib' -exec file {} \; || true
-          echo "--- 主题素材 ---"
+          echo "--- 主题素材数 ---"
           find . -path '*JiboTheme/themes*' -name '*.png' | wc -l
 
       - name: 打印编译失败日志
         if: failure()
         run: |
           echo "===== 编译日志尾部 ====="
-          tail -200 /tmp/build.log 2>/dev/null || echo "无日志"
+          tail -250 /tmp/build.log 2>/dev/null || echo "无日志"
           echo "===== .theos 目录 ====="
-          find v2/JiboTheme/.theos -name '*.log' -exec sh -c 'echo "--- $1 ---"; tail -100 "$1"' _ {} \; 2>/dev/null || true
+          find v2/JiboTheme/.theos -name '*.log' -exec sh -c 'echo "--- $1 ---"; tail -120 "$1"' _ {} \; 2>/dev/null || true
+          echo "===== 逐个源文件语法检查 ====="
+          TC="$HOME/theos/toolchain/linux/iphone/bin/clang"
+          SDK="$HOME/theos/sdks/iPhoneOS16.5.sdk"
+          [ -x "$TC" ] && [ -d "$SDK" ] || exit 0
+          for f in v2/JiboTheme/API/*.m v2/JiboTheme/UI/*.m v2/JiboTheme/Prefs/*.m; do
+            echo "--- $f ---"
+            "$TC" -fsyntax-only -fobjc-arc -fblocks \
+              -isysroot "$SDK" -target arm64-apple-ios15.0 \
+              -I v2/JiboTheme/API -I v2/JiboTheme/UI -I v2/JiboTheme/Prefs/include \
+              "$f" 2>&1 | head -12 || true
+          done
 
       - name: 上传 ${{ matrix.scheme }} 包
         if: success()
