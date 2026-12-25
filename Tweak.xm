@@ -10,6 +10,7 @@
 #import <stdlib.h>
 #import <string.h>
 #import <zlib.h>
+#import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 #import <time.h>
 
 #define WXT_DOMAIN  @"local.jiboteng.jibozhuti"
@@ -340,11 +341,13 @@ static UIImage *WXTResolve(NSString *name) {
 #pragma mark 导入主题包
 
 - (void)wxt_import {
-    UIDocumentPickerViewController *picker =
-        [[UIDocumentPickerViewController alloc] initWithDocumentTypes:@[@"public.zip-archive",
-                                                                      @"public.data",
-                                                                      @"public.item"]
-                                                              inMode:UIDocumentPickerModeImport];
+    UIDocumentPickerViewController *picker = nil;
+    if (@available(iOS 14.0, *)) {
+        picker = [[UIDocumentPickerViewController alloc]
+                  initForOpeningContentTypes:@[UTTypeZIP, UTTypeData]
+                                      asCopy:YES];
+    }
+    if (!picker) return;
     picker.delegate = self;
     picker.allowsMultipleSelection = NO;
     [self presentViewController:picker animated:YES completion:nil];
