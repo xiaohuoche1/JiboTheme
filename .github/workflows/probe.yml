@@ -1,0 +1,12 @@
+name: probe
+on: workflow_dispatch
+jobs:
+  p:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-13, macos-15, macos-latest, ubuntu-latest, ubuntu-22.04]
+    runs-on: ${{ matrix.os }}
+    continue-on-error: true
+    steps:
+      - run: uname -a; sw_vers 2>/dev/null || true; which dpkg-deb clang make curl unzip || true
