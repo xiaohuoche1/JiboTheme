@@ -16,11 +16,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # 无根（Dopamine / palera1n rootless）→ 官方 Theos
           - scheme: rootless
             theos: https://github.com/theos/theos.git
             theos_key: official
-          # 隐根（roothide）→ 必须用 roothide/theos 才能打 roothide 包
           - scheme: roothide
             theos: https://github.com/roothide/theos.git
             theos_key: roothide
@@ -34,8 +32,35 @@ jobs:
           uname -a
           xcodebuild -version
           sw_vers
+          python3 --version
           echo "scheme=${{ matrix.scheme }}  theos=${{ matrix.theos_key }}"
 
+      # ---------- 准备示例主题（CI 现场生成 PNG，避免往仓库塞二进制）----------
+      - name: 生成示例主题
+        run: |
+          set -e
+          python3 v2/themes/gen_demo_images.py
+          python3 v2/tools/jbt.py check v2/themes/demo-green
+          python3 v2/tools/jbt.py pack v2/themes/demo-green /tmp/jibo-green.jbt
+          echo "--- 放进 layout（随包安装）---"
+          DEST="v2/JiboTheme/layout/var/mobile/Library/JiboTheme/themes/jibo-green"
+          mkdir -p "$DEST"
+          cp -R v2/themes/demo-green/. "$DEST/"
+          find "$DEST" -type f | wc -l
+
+      # ---------- 生成图标 ----------
+      - name: 生成插件图标
+        run: |
+          set -e
+          if [ -f v2/tools/gen_icon.py ]; then
+            python3 v2/tools/gen_icon.py
+            cp -f v2/JiboTheme/Resources/icon.png v2/JiboTheme/Prefs/icon.png
+            ls -la v2/JiboTheme/Prefs/*.png || true
+          else
+            echo "无 gen_icon.py，跳过（图标可选）"
+          fi
+
+      # ---------- Theos ----------
       - name: 缓存 Theos
         id: theos-cache
         uses: actions/cache@v4
@@ -72,13 +97,10 @@ jobs:
           set -e
           export THEOS=/opt/theos
           echo "THEOS=$THEOS"
-          ls "$THEOS" | head -20
-          echo "--- SDK ---"
           ls "$THEOS/sdks/" || true
-          echo "--- makefiles ---"
-          ls "$THEOS/makefiles/" | head
           which ldid || brew install ldid
 
+      # ---------- 编译 ----------
       - name: 编译 · ${{ matrix.scheme }}
         env:
           THEOS: /opt/theos
@@ -91,7 +113,7 @@ jobs:
             THEOS_PACKAGE_DEBUG=0 \
             FINALPACKAGE=1 \
             DEBUG=0 \
-            -j"$(sysctl -n hw.ncpu)" 2>&1 | tee /tmp/build.log | tail -60
+            -j"$(sysctl -n hw.ncpu)" 2>&1 | tee /tmp/build.log | tail -80
           echo "--- 产物 ---"
           find packages -name '*.deb' -exec ls -lh {} \;
 
@@ -105,26 +127,28 @@ jobs:
           ver=$(grep -E '^Version:' v2/JiboTheme/control | awk '{print $2}' | tr -d ' \r')
           dst="out/JiboTheme-${ver}-${{ matrix.scheme }}.deb"
           cp "$deb" "$dst"
-          echo "== $dst"
           ls -lh "$dst"
+          SUB="$(pwd)/$dst"
           mkdir -p /tmp/x && cd /tmp/x && rm -rf ./*
-          ar x "/github/workspace/$dst" 2>/dev/null || ar x "$dst" 2>/dev/null || true
+          ar x "$SUB"
           echo "--- 包内关键文件 ---"
           for f in data.tar.*; do
             [ -f "$f" ] || continue
-            tar -tf "$f" | grep -E 'dylib|Info.plist|control$|JiboThemePrefs$' | head -20
+            tar -tf "$f" | grep -E 'dylib|Info.plist|control$|JiboThemePrefs$|\.jbt' | head -30
             tar -xf "$f" 2>/dev/null || true
           done
           echo "--- 架构校验 ---"
           find . -name '*.dylib' -exec file {} \; || true
+          echo "--- 主题素材 ---"
+          find . -path '*JiboTheme/themes*' -name '*.png' | wc -l
 
       - name: 打印编译失败日志
         if: failure()
         run: |
           echo "===== 编译日志尾部 ====="
-          tail -150 /tmp/build.log 2>/dev/null || echo "无日志"
+          tail -200 /tmp/build.log 2>/dev/null || echo "无日志"
           echo "===== .theos 目录 ====="
-          find v2/JiboTheme/.theos -name '*.log' -exec sh -c 'echo "--- $1 ---"; tail -80 "$1"' _ {} \; 2>/dev/null || true
+          find v2/JiboTheme/.theos -name '*.log' -exec sh -c 'echo "--- $1 ---"; tail -100 "$1"' _ {} \; 2>/dev/null || true
 
       - name: 上传 ${{ matrix.scheme }} 包
         if: success()
@@ -133,6 +157,14 @@ jobs:
           name: JiboTheme-${{ matrix.scheme }}
           path: out/*.deb
           if-no-files-found: error
+
+      - name: 上传示例主题包
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: demo-theme-jibo-green
+          path: /tmp/jibo-green.jbt
+          if-no-files-found: warn
 
       - name: 上传编译日志
         if: always()
@@ -152,8 +184,9 @@ jobs:
         run: |
           echo "## 季伯主题 v2 编译结果" >> $GITHUB_STEP_SUMMARY
           echo "" >> $GITHUB_STEP_SUMMARY
-          echo "| 方案 | 结果 |" >> $GITHUB_STEP_SUMMARY
-          echo "|---|---|" >> $GITHUB_STEP_SUMMARY
-          echo "| 无根 rootless | ${{ needs.build.result }} |" >> $GITHUB_STEP_SUMMARY
+          echo "结果：**${{ needs.build.result }}**" >> $GITHUB_STEP_SUMMARY
           echo "" >> $GITHUB_STEP_SUMMARY
-          echo "产物在本次运行的 Artifacts 里：\`JiboTheme-rootless\` / \`JiboTheme-roothide\`" >> $GITHUB_STEP_SUMMARY
+          echo "产物：" >> $GITHUB_STEP_SUMMARY
+          echo "- \`JiboTheme-rootless\` — 无根（Dopamine / palera1n）" >> $GITHUB_STEP_SUMMARY
+          echo "- \`JiboTheme-roothide\` — 隐根（roothide）" >> $GITHUB_STEP_SUMMARY
+          echo "- \`demo-theme-jibo-green\` — 示例主题 .jbt" >> $GITHUB_STEP_SUMMARY
