@@ -1,0 +1,29 @@
+#!/bin/sh
+# 季伯主题 · 安装后处理
+set -e
+
+## 1) 建主题目录，给足权限
+for d in /var/mobile/Library/JiboTheme /var/mobile/Library/JiboTheme/themes; do
+    mkdir -p "$d" 2>/dev/null || true
+    chown -R mobile:mobile "$d" 2>/dev/null || true
+    chmod 755 "$d" 2>/dev/null || true
+done
+
+## 2) 兼容 rootless / roothide 主题目录
+if [ -n "$JBROOT" ] && [ "$JBROOT" != "/" ]; then
+    mkdir -p "$JBROOT/var/mobile/Library/JiboTheme/themes" 2>/dev/null || true
+    chown -R mobile:mobile "$JBROOT/var/mobile/Library/JiboTheme" 2>/dev/null || true
+elif [ -d /var/jb ]; then
+    mkdir -p /var/jb/var/mobile/Library/JiboTheme/themes 2>/dev/null || true
+    chown -R mobile:mobile /var/jb/var/mobile/Library/JiboTheme 2>/dev/null || true
+fi
+
+## 3) 刷新桌面/设置缓存
+for u in /usr/bin/uicache /var/jb/usr/bin/uicache; do
+    [ -x "$u" ] && "$u" -a 2>/dev/null || true
+done
+
+## 4) 重启微信（若在跑）
+killall -9 WeChat 2>/dev/null || true
+
+exit 0
