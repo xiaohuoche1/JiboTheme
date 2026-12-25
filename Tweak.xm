@@ -200,26 +200,57 @@ static BOOL WXTUnzipTo(NSString *zipPath, NSString *destDir, NSString **errOut) 
 }
 
 // 包内可能套了一层目录：找出真正放 config.json 的那层
+static NSInteger WXTPngCount(NSString *dir) {
+    NSInteger n = 0;
+    for (NSString *f in [[NSFileManager defaultManager] contentsOfDirectoryAtPath:dir error:nil]) {
+        if ([f.pathExtension.lowercaseString isEqualToString:@"png"]) n++;
+    }
+    return n;
+}
+
+// 真名包没有 config.json，只要有 PNG 平铺就算主题根
 static NSString *WXTThemeRootIn(NSString *dir) {
     NSFileManager *fm = [NSFileManager defaultManager];
     if ([fm fileExistsAtPath:[dir stringByAppendingPathComponent:@"config.json"]]) return dir;
+    if (WXTPngCount(dir) > 0) return dir;
+
+    NSString *best = nil; NSInteger bestN = 0;
     for (NSString *sub in [fm contentsOfDirectoryAtPath:dir error:nil]) {
-        if ([sub hasPrefix:@"."]) continue;
+        if ([sub hasPrefix:@"."] || [sub isEqualToString:@"__MACOSX"]) continue;
         NSString *d = [dir stringByAppendingPathComponent:sub];
         BOOL isDir = NO;
-        if ([fm fileExistsAtPath:d isDirectory:&isDir] && isDir &&
-            [fm fileExistsAtPath:[d stringByAppendingPathComponent:@"config.json"]]) {
-            return d;
-        }
+        if (![fm fileExistsAtPath:d isDirectory:&isDir] || !isDir) continue;
+        if ([fm fileExistsAtPath:[d stringByAppendingPathComponent:@"config.json"]]) return d;
+        NSInteger n = WXTPngCount(d);
+        if (n > bestN) { bestN = n; best = d; }
     }
-    return nil;
+    return best;
 }
 
 #pragma mark - 主题状态
 
-static NSString *gThemeDir;        // 当前主题目录，nil = 未选
-static NSSet *gIndex;              // "png:名" / "Assets:名" 集合，避免每次摸磁盘
-static NSMutableDictionary *gCache; // "名|暗色|scale" -> UIImage / NSNull
+static NSString *gThemeDir;          // 当前主题目录，nil = 未选
+static NSMutableDictionary *gIndex;  // 名 -> {@"":path, @"@2x":path, @"@3x":path}
+static NSMutableDictionary *gCache;  // "名|暗色|scale" -> UIImage / NSNull
+
+// 老别名 -> 微信真实资源名（我们早期素材用别名，真名包用真名，两边都认）
+static NSString *WXTAlias(NSString *name) {
+    if (![name isKindOfClass:[NSString class]] || !name.length) return name;
+    static NSDictionary *map;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        map = @{@"tabbar_main":            @"icons_outlined_chats",
+                @"tabbar_mainHL":          @"icons_filled_chats",
+                @"tabbar_contacts":        @"icons_outlined_contacts",
+                @"tabbar_contactsHL":      @"icons_filled_contacts",
+                @"tabbar_discover":        @"icons_outlined_discover",
+                @"tabbar_discoverHL":      @"icons_filled_discover",
+                @"tabbar_me":              @"icons_outlined_me",
+                @"tabbar_meHL":            @"icons_filled_me"};
+    });
+    NSString *hit = map[name];
+    return hit.length ? hit : name;
+}
 
 static BOOL WXTDark(void) {
     if (@available(iOS 13.0, *)) {
@@ -246,6 +277,26 @@ static NSString *WXTStrip(NSString *file) {
     return n;
 }
 
+static NSString *WXTSuffix(NSString *file) {
+    NSString *n = [file stringByDeletingPathExtension];
+    if ([n hasSuffix:@"@3x"]) return @"@3x";
+    if ([n hasSuffix:@"@2x"]) return @"@2x";
+    return @"";
+}
+
+// 扫一个目录里的 png（不递归），同名的后来者覆盖，便于子目录当补丁用
+static void WXTScanDir(NSString *dir, NSMutableDictionary *into) {
+    NSFileManager *fm = [NSFileManager defaultManager];
+    for (NSString *f in [fm contentsOfDirectoryAtPath:dir error:nil]) {
+        if (![f.pathExtension.lowercaseString isEqualToString:@"png"]) continue;
+        if ([f containsString:@" ("]) continue;      // "xxx (1).png" 这种副本跳过
+        NSString *name = WXTStrip(f);
+        NSMutableDictionary *m = into[name];
+        if (!m) { m = [NSMutableDictionary dictionary]; into[name] = m; }
+        m[WXTSuffix(f)] = [dir stringByAppendingPathComponent:f];
+    }
+}
+
 static void WXTRefresh(void) {
     @synchronized ([UIImage class]) {
         NSString *n = WXTReadTheme();
@@ -253,20 +304,25 @@ static void WXTRefresh(void) {
         if (!gCache) gCache = [NSMutableDictionary dictionary];
         [gCache removeAllObjects];
 
-        NSMutableSet *set = [NSMutableSet set];
-        NSFileManager *fm = [NSFileManager defaultManager];
-        for (NSString *dirName in @[@"png", @"Assets"]) {
-            NSString *dir = [gThemeDir stringByAppendingPathComponent:dirName];
-            for (NSString *f in [fm contentsOfDirectoryAtPath:dir error:nil]) {
-                if (![f.pathExtension.lowercaseString isEqualToString:@"png"]) continue;
-                [set addObject:[NSString stringWithFormat:@"%@:%@", dirName, WXTStrip(f)]];
+        NSMutableDictionary *idx = [NSMutableDictionary dictionary];
+        if (gThemeDir) {
+            NSFileManager *fm = [NSFileManager defaultManager];
+            // 1) 根目录：真实主题包就是平铺一堆真名 PNG
+            WXTScanDir(gThemeDir, idx);
+            // 2) 子目录：png / Assets 是老模板，其它名字当补丁层，后扫的覆盖先扫的
+            NSMutableArray *subs = [[fm contentsOfDirectoryAtPath:gThemeDir error:nil] mutableCopy];
+            [subs sortUsingSelector:@selector(localizedCompare:)];
+            for (NSString *sub in subs) {
+                BOOL isDir = NO;
+                NSString *d = [gThemeDir stringByAppendingPathComponent:sub];
+                if ([fm fileExistsAtPath:d isDirectory:&isDir] && isDir) WXTScanDir(d, idx);
             }
         }
-        gIndex = set;
+        gIndex = idx;
     }
 }
 
-// 按主题里的名字取图；名字不含扩展名。返回 nil 表示主题里没有
+// 按主题里的名字取图；返回 nil 表示主题里没有
 static UIImage *WXTResolve(NSString *name) {
     if (![name isKindOfClass:[NSString class]] || !name.length) return nil;
     if (!gThemeDir || !gIndex) return nil;
@@ -280,26 +336,26 @@ static UIImage *WXTResolve(NSString *name) {
         id hit = gCache[key];
         if (hit) return (hit == [NSNull null]) ? nil : hit;
 
-        NSArray<NSString *> *bases = dark ? @[[name stringByAppendingString:@"_Dark"], name] : @[name];
-        NSArray<NSString *> *sufs  = (scale >= 3) ? @[@"@3x", @"@2x", @""] : @[@"@2x", @"@3x", @""];
+        NSString *mapped = WXTAlias(name);
+        NSArray<NSString *> *bases = dark ? @[[mapped stringByAppendingString:@"_Dark"],
+                                             [name stringByAppendingString:@"_Dark"],
+                                             mapped, name]
+                                          : @[mapped, name];
+        NSArray<NSString *> *sufs = (scale >= 3) ? @[@"@3x", @"@2x", @""] : @[@"@2x", @"@3x", @""];
 
         UIImage *img = nil;
         for (NSString *base in bases) {
-            for (NSString *dirName in @[@"png", @"Assets"]) {
-                NSString *indexKey = [NSString stringWithFormat:@"%@:%@", dirName, base];
-                if (![gIndex containsObject:indexKey]) continue;
-                for (NSString *suf in sufs) {
-                    NSString *file = [base stringByAppendingFormat:@"%@.png", suf];
-                    NSString *path = [[gThemeDir stringByAppendingPathComponent:dirName]
-                                      stringByAppendingPathComponent:file];
-                    NSData *data = [NSData dataWithContentsOfFile:path];
-                    if (!data) continue;
-                    CGFloat s = [suf isEqualToString:@"@3x"] ? 3.0
-                              : ([suf isEqualToString:@"@2x"] ? 2.0 : 1.0);
-                    img = [UIImage imageWithData:data scale:s];
-                    break;
-                }
-                if (img) break;
+            NSDictionary *m = gIndex[base];
+            if (!m.count) continue;
+            for (NSString *suf in sufs) {
+                NSString *path = m[suf];
+                if (!path) continue;
+                NSData *data = [NSData dataWithContentsOfFile:path];
+                if (!data) continue;
+                CGFloat s = [suf isEqualToString:@"@3x"] ? 3.0
+                          : ([suf isEqualToString:@"@2x"] ? 2.0 : 1.0);
+                img = [UIImage imageWithData:data scale:s];
+                break;
             }
             if (img) break;
         }
@@ -381,14 +437,14 @@ didPickDocumentsAtURLs:(NSArray<NSURL *> *)urls {
         BOOL isDir = NO;
         if ([fm fileExistsAtPath:src.path isDirectory:&isDir] && isDir) {
             root = WXTThemeRootIn(src.path);
-            if (!root) err = @"选的文件夹里没有 config.json";
+            if (!root) err = @"选的文件夹里没有主题图";
         } else if (![fm copyItemAtPath:src.path toPath:zip error:nil]) {
             err = @"包读不出来，先存到「我的 iPhone」再选";
         } else if (!WXTUnzipTo(zip, raw, &err)) {
             if (!err) err = @"不是 zip / dat 主题包";
         } else {
             root = WXTThemeRootIn(raw);
-            if (!root) err = @"包里找不到 config.json，确认选的是主题包";
+            if (!root) err = @"包里没有 PNG 素材，确认选的是主题包";
         }
 
         if (root) destName = [self wxt_installFrom:root];
@@ -432,6 +488,18 @@ didPickDocumentsAtURLs:(NSArray<NSURL *> *)urls {
                [NSString stringWithFormat:@"%@-%d", name, (int)time(NULL)]];
     }
     if (![fm copyItemAtPath:srcDir toPath:dst error:nil]) return nil;
+
+    // 真名包没有 config.json：补一份，主题名就用目录名
+    NSString *cfg = [dst stringByAppendingPathComponent:@"config.json"];
+    if (![fm fileExistsAtPath:cfg]) {
+        NSDictionary *j = @{@"name": name,
+                            @"auth": @"imported",
+                            @"version": @"1.0"};
+        NSData *d = [NSJSONSerialization dataWithJSONObject:j
+                                                    options:NSJSONWritingPrettyPrinted
+                                                      error:nil];
+        [d writeToFile:cfg atomically:YES];
+    }
     return dst.lastPathComponent;
 }
 
