@@ -1,0 +1,10 @@
+{
+	entry = {
+		bundle = "JiboThemePrefs";
+		cell = PSLinkCell;
+		detail = "JiboThemePrefsController";
+		icon = "icon.png";
+		isController = 1;
+		label = "季伯主题";
+	};
+}
