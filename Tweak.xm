@@ -84,6 +84,49 @@ static NSString *WXTBaseDir(void) {
     return base;
 }
 
+// ---------- 颜色层：weui_color*.xml 是微信 app 内资源，只能替换文件 ----------
+
+static void WXTSwapColors(NSString *themeDir, BOOL restore) {
+    NSFileManager *fm = [NSFileManager defaultManager];
+    NSString *bundle = [[NSBundle mainBundle] bundlePath];
+    for (NSString *f in @[@"weui_color.xml", @"weui_color_new.xml"]) {
+        NSString *dst = [bundle stringByAppendingPathComponent:f];
+        NSString *bak = [dst stringByAppendingString:@".jibo.bak"];
+        if (![fm fileExistsAtPath:dst] && ![fm fileExistsAtPath:bak]) continue;
+
+        if (restore) {
+            if ([fm fileExistsAtPath:bak]) {
+                [fm removeItemAtPath:dst error:nil];
+                [fm copyItemAtPath:bak toPath:dst error:nil];
+                [fm removeItemAtPath:bak error:nil];
+            }
+            continue;
+        }
+        if (!themeDir.length) continue;
+
+        NSString *src = [themeDir stringByAppendingPathComponent:f];
+        if (![fm fileExistsAtPath:src]) {                 // 配色放在子包里
+            for (NSString *sub in [fm contentsOfDirectoryAtPath:themeDir error:nil]) {
+                BOOL isDir = NO;
+                NSString *d = [themeDir stringByAppendingPathComponent:sub];
+                if (![fm fileExistsAtPath:d isDirectory:&isDir] || !isDir) continue;
+                NSString *cand = [d stringByAppendingPathComponent:f];
+                if ([fm fileExistsAtPath:cand]) { src = cand; break; }
+            }
+        }
+        if (![fm fileExistsAtPath:src]) continue;
+        if (![fm fileExistsAtPath:bak]) [fm copyItemAtPath:dst toPath:bak error:nil];
+        NSData *data = [NSData dataWithContentsOfFile:src];
+        if (data.length) [data writeToFile:dst atomically:YES];
+    }
+}
+
+static void WXTApplyTheme(NSString *name) {
+    WXTWriteTheme(name);
+    if (name.length) WXTSwapColors([WXTBaseDir() stringByAppendingPathComponent:name], NO);
+    WXTRefresh();
+}
+
 static NSString *WXTStateFile(void) {
     return [WXTBaseDir() stringByAppendingPathComponent:@".selected"];
 }
@@ -477,8 +520,7 @@ didPickDocumentsAtURLs:(NSArray<NSURL *> *)urls {
     if (scoped) [src stopAccessingSecurityScopedResource];
 
     if (destName) {
-        WXTWriteTheme(destName);
-        WXTRefresh();
+        WXTApplyTheme(destName);
         [self wxt_reload];
     }
 
@@ -569,6 +611,7 @@ trailingSwipeActionsConfigurationForRowAtIndexPath:(NSIndexPath *)ip {
         NSString *dir = [WXTBaseDir() stringByAppendingPathComponent:folder];
         BOOL ok = [[NSFileManager defaultManager] removeItemAtPath:dir error:nil];
         if (ok && [folder isEqualToString:(WXTReadTheme() ?: @"")]) {
+            WXTSwapColors(nil, YES);
             [[NSFileManager defaultManager] removeItemAtPath:WXTStateFile() error:nil];
             CFPreferencesSetAppValue(CFSTR("theme"), NULL, (__bridge CFStringRef)WXT_DOMAIN);
             CFPreferencesAppSynchronize((__bridge CFStringRef)WXT_DOMAIN);
@@ -585,8 +628,7 @@ trailingSwipeActionsConfigurationForRowAtIndexPath:(NSIndexPath *)ip {
 - (void)tableView:(UITableView *)tv didSelectRowAtIndexPath:(NSIndexPath *)ip {
     [tv deselectRowAtIndexPath:ip animated:YES];
     NSString *folder = _folders[(NSUInteger)ip.row];
-    WXTWriteTheme(folder);
-    WXTRefresh();
+    WXTApplyTheme(folder);
     [self wxt_reload];
 
     UIAlertController *ac = [UIAlertController
@@ -818,6 +860,9 @@ static void WXTFlushNames(void) {
                 break;
             }
         }
+    }
+    if (WXTReadTheme().length) {
+        WXTSwapColors([WXTBaseDir() stringByAppendingPathComponent:WXTReadTheme()], NO);
     }
     WXTRefresh();
     int token = 0;
