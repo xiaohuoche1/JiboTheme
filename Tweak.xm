@@ -542,7 +542,7 @@ didPickDocumentsAtURLs:(NSArray<NSURL *> *)urls {
     NSString *cur = WXTReadTheme() ?: @"未选";
     return [NSString stringWithFormat:
             @"当前：%@\n目录：%@\n素材 %ld 个名字 · 微信请求 %ld 次 · 命中 %ld 次\n"
-            @"命中为 0 说明微信没走 imageNamed，请把这个数字发回。",
+            @"左滑可删除主题。命中为 0 说明微信没走 imageNamed，请把这个数字发回。",
             cur, WXTBaseDir(),
             (long)gIndexCount, (long)gAsk, (long)gHit];
 }
@@ -558,6 +558,29 @@ didPickDocumentsAtURLs:(NSArray<NSURL *> *)urls {
     cell.accessoryType = active ? UITableViewCellAccessoryCheckmark : UITableViewCellAccessoryNone;
     cell.textLabel.textColor = active ? [UIColor systemGreenColor] : [UIColor labelColor];
     return cell;
+}
+
+- (UISwipeActionsConfiguration *)tableView:(UITableView *)tv
+trailingSwipeActionsConfigurationForRowAtIndexPath:(NSIndexPath *)ip {
+    NSString *folder = _folders[(NSUInteger)ip.row];
+    UIContextualAction *del = [UIContextualAction
+        contextualActionWithStyle:UIContextualActionStyleDestructive
+                            title:@"删除"
+                          handler:^(UIContextualAction *a, UIView *v, void (^done)(BOOL)) {
+        NSString *dir = [WXTBaseDir() stringByAppendingPathComponent:folder];
+        BOOL ok = [[NSFileManager defaultManager] removeItemAtPath:dir error:nil];
+        if (ok && [folder isEqualToString:(WXTReadTheme() ?: @"")]) {
+            [[NSFileManager defaultManager] removeItemAtPath:WXTStateFile() error:nil];
+            CFPreferencesSetAppValue(CFSTR("theme"), NULL, (__bridge CFStringRef)WXT_DOMAIN);
+            CFPreferencesAppSynchronize((__bridge CFStringRef)WXT_DOMAIN);
+            notify_post(WXT_NOTIFY);
+        }
+        WXTRefresh();
+        [self wxt_reload];
+        done(ok);
+    }];
+    del.backgroundColor = [UIColor systemRedColor];
+    return [UISwipeActionsConfiguration configurationWithActions:@[del]];
 }
 
 - (void)tableView:(UITableView *)tv didSelectRowAtIndexPath:(NSIndexPath *)ip {
