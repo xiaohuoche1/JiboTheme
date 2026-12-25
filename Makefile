@@ -8,5 +8,6 @@ TWEAK_NAME = JiboTheme
 JiboTheme_FILES = Tweak.xm
 JiboTheme_CFLAGS = -fobjc-arc
 JiboTheme_FRAMEWORKS = UIKit Foundation
+JiboTheme_LIBRARIES = z
 
 include $(THEOS_MAKE_PATH)/tweak.mk

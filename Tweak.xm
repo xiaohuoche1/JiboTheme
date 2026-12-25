@@ -8,6 +8,9 @@
 #import <objc/message.h>
 #import <notify.h>
 #import <stdlib.h>
+#import <string.h>
+#import <zlib.h>
+#import <time.h>
 
 #define WXT_DOMAIN  @"local.jiboteng.jibozhuti"
 #define WXT_NOTIFY  "local.jiboteng.jibozhuti/changed"
@@ -84,6 +87,127 @@ static NSString *WXTThemeTitle(NSString *folder) {
         }
     }
     return folder;
+}
+
+#pragma mark - 主题包解包
+
+static uint32_t WXTU32(const uint8_t *p) {
+    return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+}
+static uint16_t WXTU16(const uint8_t *p) {
+    return (uint16_t)((uint16_t)p[0] | ((uint16_t)p[1] << 8));
+}
+
+static NSData *WXTInflateRaw(const uint8_t *src, NSUInteger srcLen, NSUInteger hint) {
+    if (!srcLen) return [NSData data];
+    z_stream s;
+    memset(&s, 0, sizeof(s));
+    if (inflateInit2(&s, -MAX_WBITS) != Z_OK) return nil;
+
+    NSUInteger cap = MAX(hint + 64, (NSUInteger)4096);
+    NSMutableData *out = [NSMutableData dataWithLength:cap];
+    s.next_in  = (Bytef *)src;
+    s.avail_in = (uInt)srcLen;
+
+    int rc = Z_OK;
+    while (1) {
+        s.next_out  = (Bytef *)out.mutableBytes + (out.length - cap);
+        s.avail_out = (uInt)cap;
+        rc = inflate(&s, Z_NO_FLUSH);
+        if (rc == Z_STREAM_END) break;
+        if (rc != Z_OK && rc != Z_BUF_ERROR) { inflateEnd(&s); return nil; }
+        if (s.avail_out == 0) {                 // 缓冲写满，扩容继续
+            [out increaseLengthBy:cap];
+            continue;
+        }
+        if (s.avail_in == 0) break;
+    }
+    NSUInteger got = out.length - s.avail_out;
+    inflateEnd(&s);
+    [out setLength:got];
+    return out;
+}
+
+// 只认 zip（store/deflate），也就是 .zip 与主题引擎的 .dat 同一种东西
+static BOOL WXTUnzipTo(NSString *zipPath, NSString *destDir, NSString **errOut) {
+    NSData *blob = [NSData dataWithContentsOfFile:zipPath];
+    if (blob.length < 22) { if (errOut) *errOut = @"包是空的或读不出来"; return NO; }
+
+    const uint8_t *b = (const uint8_t *)blob.bytes;
+    NSUInteger n = blob.length;
+
+    // 从尾部找中央目录结束记录
+    NSInteger eocd = -1;
+    NSUInteger scan = MIN(n, (NSUInteger)66560);
+    for (NSUInteger i = 0; i + 4 <= scan; i++) {
+        NSUInteger off = n - 4 - i;
+        if (WXTU32(b + off) == 0x06054b50) { eocd = (NSInteger)off; break; }
+    }
+    if (eocd < 0) { if (errOut) *errOut = @"不是 zip/dat 包"; return NO; }
+
+    uint16_t count = WXTU16(b + eocd + 10);
+    uint32_t cdOff = WXTU32(b + eocd + 16);
+    if (cdOff >= n) { if (errOut) *errOut = @"包结构损坏"; return NO; }
+
+    NSFileManager *fm = [NSFileManager defaultManager];
+    NSUInteger p = cdOff, done = 0;
+
+    for (uint16_t k = 0; k < count; k++) {
+        if (p + 46 > n || WXTU32(b + p) != 0x02014b50) break;
+        uint16_t method  = WXTU16(b + p + 10);
+        uint32_t csize   = WXTU32(b + p + 20);
+        uint32_t usize   = WXTU32(b + p + 24);
+        uint16_t nameLen = WXTU16(b + p + 28);
+        uint16_t extraLen= WXTU16(b + p + 30);
+        uint16_t cmtLen  = WXTU16(b + p + 32);
+        uint32_t lho     = WXTU32(b + p + 42);
+        if (p + 46 + nameLen > n) break;
+
+        NSString *name = [[NSString alloc] initWithBytes:b + p + 46
+                                                  length:nameLen
+                                                encoding:NSUTF8StringEncoding];
+        p += 46 + nameLen + extraLen + cmtLen;
+        if (!name.length) continue;
+        if ([name hasSuffix:@"/"]) continue;
+        if ([name hasPrefix:@"__MACOSX"] || [name containsString:@".."]) continue;
+
+        // 本地头定位真实数据
+        if (lho + 30 > n || WXTU32(b + lho) != 0x04034b50) continue;
+        uint32_t dataOff = lho + 30 + WXTU16(b + lho + 26) + WXTU16(b + lho + 28);
+        if (dataOff + csize > n) continue;
+
+        NSData *payload = nil;
+        if (method == 0) {
+            payload = [blob subdataWithRange:NSMakeRange(dataOff, csize)];
+        } else if (method == 8) {
+            payload = WXTInflateRaw(b + dataOff, csize, usize);
+        }
+        if (!payload) continue;
+
+        NSString *dst = [destDir stringByAppendingPathComponent:name];
+        [fm createDirectoryAtPath:[dst stringByDeletingLastPathComponent]
+      withIntermediateDirectories:YES attributes:nil error:nil];
+        if ([payload writeToFile:dst atomically:YES]) done++;
+    }
+
+    if (!done) { if (errOut) *errOut = @"包里没有可用文件"; return NO; }
+    return YES;
+}
+
+// 包内可能套了一层目录：找出真正放 config.json 的那层
+static NSString *WXTThemeRootIn(NSString *dir) {
+    NSFileManager *fm = [NSFileManager defaultManager];
+    if ([fm fileExistsAtPath:[dir stringByAppendingPathComponent:@"config.json"]]) return dir;
+    for (NSString *sub in [fm contentsOfDirectoryAtPath:dir error:nil]) {
+        if ([sub hasPrefix:@"."]) continue;
+        NSString *d = [dir stringByAppendingPathComponent:sub];
+        BOOL isDir = NO;
+        if ([fm fileExistsAtPath:d isDirectory:&isDir] && isDir &&
+            [fm fileExistsAtPath:[d stringByAppendingPathComponent:@"config.json"]]) {
+            return d;
+        }
+    }
+    return nil;
 }
 
 #pragma mark - 主题状态
@@ -181,7 +305,7 @@ static UIImage *WXTResolve(NSString *name) {
 
 #pragma mark - 主题列表页
 
-@interface WXTThemeListController : UIViewController <UITableViewDataSource, UITableViewDelegate>
+@interface WXTThemeListController : UIViewController <UITableViewDataSource, UITableViewDelegate, UIDocumentPickerDelegate>
 @end
 
 @implementation WXTThemeListController {
@@ -205,7 +329,103 @@ static UIImage *WXTResolve(NSString *name) {
                                        style:UIBarButtonItemStyleDone
                                       target:self
                                       action:@selector(wxt_restart)];
+    self.navigationItem.leftBarButtonItem =
+        [[UIBarButtonItem alloc] initWithTitle:@"导入主题包"
+                                       style:UIBarButtonItemStylePlain
+                                      target:self
+                                      action:@selector(wxt_import)];
     _folders = WXTThemeFolders();
+}
+
+#pragma mark 导入主题包
+
+- (void)wxt_import {
+    UIDocumentPickerViewController *picker =
+        [[UIDocumentPickerViewController alloc] initWithDocumentTypes:@[@"public.zip-archive",
+                                                                      @"public.data",
+                                                                      @"public.item"]
+                                                              inMode:UIDocumentPickerModeImport];
+    picker.delegate = self;
+    picker.allowsMultipleSelection = NO;
+    [self presentViewController:picker animated:YES completion:nil];
+}
+
+- (void)documentPickerWasCancelled:(UIDocumentPickerViewController *)controller {}
+
+- (void)documentPicker:(UIDocumentPickerViewController *)controller
+didPickDocumentsAtURLs:(NSArray<NSURL *> *)urls {
+    NSURL *src = urls.firstObject;
+    if (!src) return;
+
+    BOOL scoped = [src startAccessingSecurityScopedResource];
+    NSFileManager *fm = [NSFileManager defaultManager];
+    NSString *err = nil;
+    NSString *destName = nil;
+    NSString *tmp = [NSTemporaryDirectory() stringByAppendingPathComponent:
+                     [NSString stringWithFormat:@"wxt-%d", (int)time(NULL)]];
+
+    @try {
+        [fm createDirectoryAtPath:tmp withIntermediateDirectories:YES attributes:nil error:nil];
+        NSString *zip  = [tmp stringByAppendingPathComponent:@"pack.zip"];
+        NSString *raw  = [tmp stringByAppendingPathComponent:@"unpacked"];
+        [fm createDirectoryAtPath:raw withIntermediateDirectories:YES attributes:nil error:nil];
+
+        NSString *root = nil;
+        BOOL isDir = NO;
+        if ([fm fileExistsAtPath:src.path isDirectory:&isDir] && isDir) {
+            root = WXTThemeRootIn(src.path);
+            if (!root) err = @"选的文件夹里没有 config.json";
+        } else if (![fm copyItemAtPath:src.path toPath:zip error:nil]) {
+            err = @"包读不出来，先存到「我的 iPhone」再选";
+        } else if (!WXTUnzipTo(zip, raw, &err)) {
+            if (!err) err = @"不是 zip / dat 主题包";
+        } else {
+            root = WXTThemeRootIn(raw);
+            if (!root) err = @"包里找不到 config.json，确认选的是主题包";
+        }
+
+        if (root) destName = [self wxt_installFrom:root];
+        if (root && !destName) err = @"写入主题目录失败";
+    } @catch (__unused NSException *e) {
+        err = @"解包时出错";
+    }
+    [fm removeItemAtPath:tmp error:nil];
+    if (scoped) [src stopAccessingSecurityScopedResource];
+
+    if (destName) {
+        WXTWriteTheme(destName);
+        WXTRefresh();
+        [self wxt_reload];
+    }
+
+    NSString *msg = destName ? [NSString stringWithFormat:@"已导入「%@」并选中，重启微信生效。",
+                                WXTThemeTitle(destName)]
+                             : (err ?: @"导入失败");
+    UIAlertController *ac = [UIAlertController alertControllerWithTitle:destName ? @"导入成功" : @"导入失败"
+                                                              message:msg
+                                                       preferredStyle:UIAlertControllerStyleAlert];
+    [ac addAction:[UIAlertAction actionWithTitle:@"知道了" style:UIAlertActionStyleCancel handler:nil]];
+    if (destName) {
+        [ac addAction:[UIAlertAction actionWithTitle:@"重启微信" style:UIAlertActionStyleDestructive
+                                             handler:^(UIAlertAction *a) { exit(0); }]];
+    }
+    [self presentViewController:ac animated:YES completion:nil];
+}
+
+// 把解出来的主题目录搬进主题根，返回新目录名
+- (NSString *)wxt_installFrom:(NSString *)srcDir {
+    NSFileManager *fm = [NSFileManager defaultManager];
+    NSString *name = [srcDir.lastPathComponent stringByDeletingPathExtension];
+    if (!name.length || [name isEqualToString:@"unpacked"]) name = @"Imported";
+    name = [name stringByReplacingOccurrencesOfString:@"/" withString:@"_"];
+
+    NSString *dst = [WXTBaseDir() stringByAppendingPathComponent:name];
+    if ([fm fileExistsAtPath:dst]) {
+        dst = [WXTBaseDir() stringByAppendingPathComponent:
+               [NSString stringWithFormat:@"%@-%d", name, (int)time(NULL)]];
+    }
+    if (![fm copyItemAtPath:srcDir toPath:dst error:nil]) return nil;
+    return dst.lastPathComponent;
 }
 
 - (void)wxt_reload {
