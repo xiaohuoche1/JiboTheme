@@ -1,12 +1,27 @@
 name: probe
 on: workflow_dispatch
 jobs:
-  p:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [macos-13, macos-15, macos-latest, ubuntu-latest, ubuntu-22.04]
-    runs-on: ${{ matrix.os }}
-    continue-on-error: true
+  linux:
+    runs-on: ubuntu-latest
     steps:
-      - run: uname -a; sw_vers 2>/dev/null || true; which dpkg-deb clang make curl unzip || true
+      - uses: actions/checkout@v4
+      - name: 依赖
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq clang lld llvm make git curl unzip xz-utils dpkg-dev fakeroot libssl-dev 2>&1 | tail -2
+          sudo apt-get install -y -qq ldid 2>&1 | tail -2 || echo "no ldid pkg"
+          which clang lld ld64 ldid dpkg-deb || true
+          clang --version | head -2
+      - name: Theos
+        run: |
+          set -e
+          export THEOS=$HOME/theos
+          git clone --recursive --depth 1 https://github.com/theos/theos.git "$THEOS"
+          curl -L https://github.com/theos/sdks/archive/master.zip -o /tmp/sdks.zip
+          unzip -q /tmp/sdks.zip -d /tmp
+          mkdir -p "$THEOS/sdks"
+          mv /tmp/sdks-master/*.sdk "$THEOS/sdks/"
+          echo "THEOS=$THEOS" >> "$GITHUB_ENV"
+      - name: 试编 rootless
+        run: |
+          make clean package THEOS_PACKAGE_SCHEME=rootless THEOS_PACKAGE_DEBUG=0 2>&1 | tail -70
