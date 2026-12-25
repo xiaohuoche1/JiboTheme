@@ -31,13 +31,28 @@ static NSString *const kTabAlias[4] = {@"tabbar_main", @"tabbar_contacts",
 
 #pragma mark - 偏好
 
+static NSString *WXTStateFile(void);
+
+static NSInteger gAsk = 0, gHit = 0, gIndexCount = 0;
+
 static NSString *WXTReadTheme(void) {
+    NSString *s = [NSString stringWithContentsOfFile:WXTStateFile()
+                                            encoding:NSUTF8StringEncoding error:nil];
+    s = [s stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    if (s.length) return s;
     CFPropertyListRef v = CFPreferencesCopyAppValue(CFSTR("theme"),
                                                     (__bridge CFStringRef)WXT_DOMAIN);
-    return (__bridge_transfer NSString *)v;
+    NSString *legacy = (__bridge_transfer NSString *)v;
+    return legacy.length ? legacy : nil;
 }
 
 static void WXTWriteTheme(NSString *name) {
+    if (name.length) {
+        [[name stringByAppendingString:@"\n"] writeToFile:WXTStateFile()
+                                                atomically:YES
+                                                  encoding:NSUTF8StringEncoding
+                                                     error:nil];
+    }
     CFPreferencesSetAppValue(CFSTR("theme"),
                              (__bridge CFPropertyListRef)name,
                              (__bridge CFStringRef)WXT_DOMAIN);
@@ -68,6 +83,10 @@ static NSString *WXTBaseDir(void) {
         }
     });
     return base;
+}
+
+static NSString *WXTStateFile(void) {
+    return [WXTBaseDir() stringByAppendingPathComponent:@".selected"];
 }
 
 static NSArray<NSString *> *WXTThemeFolders(void) {
@@ -319,6 +338,7 @@ static void WXTRefresh(void) {
             }
         }
         gIndex = idx;
+        gIndexCount = (NSInteger)idx.count;
     }
 }
 
@@ -331,6 +351,7 @@ static UIImage *WXTResolve(NSString *name) {
     BOOL dark = WXTDark();
     CGFloat scale = [UIScreen mainScreen].scale;
     NSString *key = [NSString stringWithFormat:@"%@|%d|%.0f", name, dark, scale];
+    gAsk++;
 
     @synchronized ([UIImage class]) {
         id hit = gCache[key];
@@ -359,6 +380,7 @@ static UIImage *WXTResolve(NSString *name) {
             }
             if (img) break;
         }
+        if (img) gHit++;
         gCache[key] = img ?: (id)[NSNull null];
         return img;
     }
@@ -517,9 +539,12 @@ didPickDocumentsAtURLs:(NSArray<NSURL *> *)urls {
 }
 
 - (NSString *)tableView:(UITableView *)tv titleForFooterInSection:(NSInteger)s {
+    NSString *cur = WXTReadTheme() ?: @"未选";
     return [NSString stringWithFormat:
-            @"主题目录：%@\n把主题文件夹（config.json 与 png/ 同级）放进去，选中后重启微信生效。",
-            WXTBaseDir()];
+            @"当前：%@\n目录：%@\n素材 %ld 个名字 · 微信请求 %ld 次 · 命中 %ld 次\n"
+            @"命中为 0 说明微信没走 imageNamed，请把这个数字发回。",
+            cur, WXTBaseDir(),
+            (long)gIndexCount, (long)gAsk, (long)gHit];
 }
 
 - (UITableViewCell *)tableView:(UITableView *)tv cellForRowAtIndexPath:(NSIndexPath *)ip {
@@ -583,6 +608,15 @@ compatibleWithTraitCollection:(UITraitCollection *)tc {
     WXTNoteName(name);
     UIImage *hit = WXTResolve(name);
     if (hit) return hit;
+    return %orig;
+}
+
++ (UIImage *)imageWithContentsOfFile:(NSString *)path {
+    NSString *f = path.lastPathComponent;
+    if (f.length) {
+        UIImage *hit = WXTResolve(WXTStrip(f));
+        if (hit) return hit;
+    }
     return %orig;
 }
 
