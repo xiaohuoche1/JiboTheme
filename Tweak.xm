@@ -5,12 +5,17 @@
 #import <UIKit/UIKit.h>
 #import <Foundation/Foundation.h>
 #import <objc/runtime.h>
+#import <objc/message.h>
 #import <notify.h>
 #import <stdlib.h>
 
 #define WXT_DOMAIN  @"local.jiboteng.jibozhuti"
 #define WXT_NOTIFY  "local.jiboteng.jibozhuti/changed"
-#define WXT_BASE    @"/var/mobile/Library/WeChatTheme"
+// 候选主题根：无根/隐根的包会把 layout 装到 /var/jb 下，两个都要认
+static NSString *const kWXTRoots[] = {
+    @"/var/mobile/Library/WeChatTheme",
+    @"/var/jb/var/mobile/Library/WeChatTheme",
+};
 
 // 底栏四宫格：按 UITabBar 顺序兜底时用
 static NSString *const kTabAlias[4] = {@"tabbar_main", @"tabbar_contacts",
@@ -34,15 +39,20 @@ static void WXTWriteTheme(NSString *name) {
 
 #pragma mark - 目录
 
-// 优先 /var/mobile/Library/WeChatTheme；读不到就退回微信沙盒 Documents/WeChatTheme
+// 优先真实数据分区，其次 /var/jb 前缀；都没有就退回微信沙盒 Documents/WeChatTheme
 static NSString *WXTBaseDir(void) {
     static NSString *base;
     static dispatch_once_t once;
     dispatch_once(&once, ^{
         NSFileManager *fm = [NSFileManager defaultManager];
-        if ([fm fileExistsAtPath:WXT_BASE]) {
-            base = WXT_BASE;
-        } else {
+        BOOL isDir = NO;
+        for (size_t i = 0; i < sizeof(kWXTRoots) / sizeof(kWXTRoots[0]); i++) {
+            if ([fm fileExistsAtPath:kWXTRoots[i] isDirectory:&isDir] && isDir) {
+                base = kWXTRoots[i];
+                break;
+            }
+        }
+        if (!base) {
             NSString *docs = [NSSearchPathForDirectoriesInDomains(NSDocumentDirectory,
                                                                   NSUserDomainMask, YES) firstObject];
             base = [docs stringByAppendingPathComponent:@"WeChatTheme"];
