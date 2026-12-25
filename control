@@ -1,6 +1,6 @@
 Package: com.jiboteng.jibozhuti
 Name: 季伯主题
-Version: 1.0.4
+Version: 1.0.5
 Architecture: iphoneos-arm64
 Description: 微信主题导入器。内置「液态玻璃」主题，选中即换底栏图标与界面玻璃面板。入口：微信 → 我 → 设置 → 季伯主题
 Maintainer: winaviation-tweaks—季伯腾

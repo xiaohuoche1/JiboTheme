@@ -23,7 +23,6 @@ static NSString *const kWXTRoots[] = {
 
 static void WXTNoteName(NSString *name);
 static void WXTFlushNames(void);
-static BOOL WXTSkinAll(void);
 
 // 底栏四宫格：按 UITabBar 顺序兜底时用
 static NSString *const kTabAlias[4] = {@"tabbar_main", @"tabbar_contacts",
@@ -692,105 +691,7 @@ compatibleWithTraitCollection:(UITraitCollection *)tc {
 
 %end
 
-// ---------- 底栏：不猜资源名，直接找视图贴图 ----------
-
-static NSArray<UIView *> *WXTAllSubviews(UIView *root) {
-    NSMutableArray *out = [NSMutableArray array];
-    NSMutableArray *stack = [NSMutableArray arrayWithObject:root];
-    while (stack.count) {
-        UIView *v = stack.lastObject;
-        [stack removeLastObject];
-        [out addObject:v];
-        if (v.subviews.count) [stack addObjectsFromArray:v.subviews];
-    }
-    return out;
-}
-
-static UIImageView *WXTFirstIcon(UIView *v) {
-    if ([v isKindOfClass:[UIImageView class]]) return (UIImageView *)v;
-    for (UIView *s in v.subviews) {
-        UIImageView *r = WXTFirstIcon(s);
-        if (r) return r;
-    }
-    return nil;
-}
-
-static BOOL WXTIsSelectedSlot(UIView *v, UIView *bar) {
-    for (UIView *cur = v; cur && cur != bar; cur = cur.superview) {
-        if ([cur isKindOfClass:[UIControl class]] && ((UIControl *)cur).selected) return YES;
-        id sel = nil;
-        @try { sel = [cur valueForKey:@"selected"]; } @catch (__unused id e) {}
-        if ([sel respondsToSelector:@selector(boolValue)] && [sel boolValue]) return YES;
-    }
-    return NO;
-}
-
-static NSInteger gSkinPass = 0;
-
-static BOOL WXTSkinOneBar(UIView *bar) {
-    if ([bar isKindOfClass:[UITabBar class]]) {
-        NSArray<UITabBarItem *> *items = ((UITabBar *)bar).items;
-        if (items.count < 4) return NO;
-        for (NSUInteger i = 0; i < 4; i++) {
-            UIImage *nor = WXTResolve(kTabAlias[i]);
-            UIImage *sel = WXTResolve([kTabAlias[i] stringByAppendingString:@"HL"]);
-            if (nor) items[i].image = [nor imageWithRenderingMode:UIImageRenderingModeAlwaysOriginal];
-            if (sel) items[i].selectedImage = [sel imageWithRenderingMode:UIImageRenderingModeAlwaysOriginal];
-        }
-        return YES;
-    }
-
-    if (bar.subviews.count != 4) return NO;
-
-    BOOL hit = NO;
-    for (NSUInteger i = 0; i < 4; i++) {
-        UIView *slot = bar.subviews[i];
-        UIImageView *iv = WXTFirstIcon(slot);
-        if (!iv) continue;
-        BOOL on = WXTIsSelectedSlot(iv, bar);
-        UIImage *img = WXTResolve(on ? [kTabAlias[i] stringByAppendingString:@"HL"] : kTabAlias[i]);
-        if (!img) continue;
-        if (iv.image != img) {
-            iv.image = [img imageWithRenderingMode:UIImageRenderingModeAlwaysOriginal];
-            iv.contentMode = UIViewContentModeScaleAspectFit;
-        }
-        hit = YES;
-    }
-    return hit;
-}
-
-static UIWindow *WXTKeyWindow(void) {
-    UIWindow *win = nil;
-    for (UIScene *sc in [UIApplication sharedApplication].connectedScenes) {
-        if (![sc isKindOfClass:[UIWindowScene class]]) continue;
-        for (UIWindow *w in ((UIWindowScene *)sc).windows) {
-            if (w.isKeyWindow) return w;
-            if (!win) win = w;
-        }
-    }
-    return win;
-}
-
-static BOOL WXTSkinAll(void) {
-    if (!gThemeDir) return NO;
-    UIWindow *win = WXTKeyWindow();
-    if (!win) return NO;
-
-    CGFloat sw = win.bounds.size.width, sh = win.bounds.size.height;
-    BOOL any = NO;
-    for (UIView *v in WXTAllSubviews(win)) {
-        if (v.hidden || v.alpha < 0.05) continue;
-        CGRect f = [v convertRect:v.bounds toView:win];
-        if (f.size.width < sw * 0.9) continue;
-        if (f.size.height < 36 || f.size.height > 110) continue;
-        if (CGRectGetMaxY(f) < sh - 60) continue;
-        if (WXTSkinOneBar(v)) { any = YES; break; }
-    }
-    if (any) gSkinPass++;
-    return any;
-}
-
-// 把微信请求过的图片名落盘，下一版素材按真名做
+// 图片名采集：把微信请求过的名字落盘，方便后续补素材
 static NSMutableOrderedSet *gSeen;
 static NSInteger gSeenDirty = 0;
 
@@ -803,35 +704,11 @@ static void WXTNoteName(NSString *name) {
 
 static void WXTFlushNames(void) {
     if (!gSeen.count || !gSeenDirty) return;
-    NSMutableString *s = [NSMutableString string];
-    for (NSString *n in gSeen) [s appendFormat:@"%@\n", n];
-    [s writeToFile:[WXTBaseDir() stringByAppendingPathComponent:@"微信请求的图片名.txt"]
-        atomically:YES encoding:NSUTF8StringEncoding error:nil];
+    NSMutableString *s2 = [NSMutableString string];
+    for (NSString *n in gSeen) [s2 appendFormat:@"%@\n", n];
+    [s2 writeToFile:[WXTBaseDir() stringByAppendingPathComponent:@"微信请求的图片名.txt"]
+         atomically:YES encoding:NSUTF8StringEncoding error:nil];
     gSeenDirty = 0;
-}
-
-%hook NewMainFrameViewController
-
-- (void)viewDidAppear:(BOOL)animated {
-    %orig;
-    @try { WXTSkinAll(); } @catch (__unused id e) {}
-}
-
-%end
-
-// 换页/弹层后微信会重设图标，低频补贴保证一直是我们这套
-static void WXTStartRefresher(void) {
-    dispatch_source_t t = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0,
-                                                 dispatch_get_main_queue());
-    dispatch_source_set_timer(t, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.0 * NSEC_PER_SEC)),
-                              (uint64_t)(1.0 * NSEC_PER_SEC), (uint64_t)(0.2 * NSEC_PER_SEC));
-    dispatch_source_set_event_handler(t, ^{
-        if ([UIApplication sharedApplication].applicationState != UIApplicationStateActive) return;
-        @try { WXTSkinAll(); } @catch (__unused id e) {}
-        static NSInteger tick = 0;
-        if (++tick % 6 == 0) @try { WXTFlushNames(); } @catch (__unused id e) {}
-    });
-    dispatch_resume(t);
 }
 
 %ctor {
@@ -850,7 +727,12 @@ static void WXTStartRefresher(void) {
     int token = 0;
     notify_register_dispatch(WXT_NOTIFY, &token, dispatch_get_main_queue(), ^(int t) {
         WXTRefresh();
-        WXTSkinAll();
     });
-    WXTStartRefresher();
+    // 每 6 秒把微信请求过的图片名刷到文件，方便后续补素材
+    dispatch_source_t t = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0,
+                                                 dispatch_get_main_queue());
+    dispatch_source_set_timer(t, dispatch_time(DISPATCH_TIME_NOW, 6ull * NSEC_PER_SEC),
+                              6ull * NSEC_PER_SEC, NSEC_PER_SEC);
+    dispatch_source_set_event_handler(t, ^{ WXTFlushNames(); });
+    dispatch_resume(t);
 }
