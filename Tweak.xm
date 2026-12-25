@@ -591,13 +591,15 @@ static void WXTSkinTabBar(UIView *root) {
 %end
 
 %ctor {
-    // 首次安装未选主题时，默认挂上随包内置的液态玻璃
+    // 没选过主题时，自动认领主题目录里第一个可用的（主题包由设置页导入）
     if (!WXTReadTheme().length) {
-        NSString *builtin = @"LiquidGlass";
-        NSString *dir = [WXTBaseDir() stringByAppendingPathComponent:builtin];
-        if ([[NSFileManager defaultManager] fileExistsAtPath:
-             [dir stringByAppendingPathComponent:@"config.json"]]) {
-            WXTWriteTheme(builtin);
+        for (NSString *f in WXTThemeFolders()) {
+            NSString *cfg = [[WXTBaseDir() stringByAppendingPathComponent:f]
+                             stringByAppendingPathComponent:@"config.json"];
+            if ([[NSFileManager defaultManager] fileExistsAtPath:cfg]) {
+                WXTWriteTheme(f);
+                break;
+            }
         }
     }
     WXTRefresh();
