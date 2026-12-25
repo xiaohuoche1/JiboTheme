@@ -17,7 +17,7 @@ jobs:
           curl -L https://github.com/theos/sdks/archive/master.zip -o /tmp/sdks.zip
           unzip -q /tmp/sdks.zip -d /tmp && mkdir -p "$THEOS/sdks" && mv /tmp/sdks-master/*.sdk "$THEOS/sdks/"
           mkdir -p "$THEOS/toolchain"
-          curl -L https://github.com/L1ghtmann/llvm-project/releases/latest/download/iOSToolchain.tar.xz -o /tmp/tc.tar.xz
+          curl -L https://github.com/L1ghtmann/llvm-project/releases/latest/download/iOSToolchain-x86_64.tar.xz -o /tmp/tc.tar.xz
           tar -xJf /tmp/tc.tar.xz -C "$THEOS/toolchain/"
           ls "$THEOS/toolchain/linux/iphone/bin/" | head -5
           "$THEOS/toolchain/linux/iphone/bin/clang" --version | head -2
