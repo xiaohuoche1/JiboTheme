@@ -7,50 +7,56 @@ on:
 
 jobs:
   build:
-    runs-on: macos-13
+    runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
-        scheme: [rootless, roothide]
+        include:
+          - scheme: rootless
+            theos: https://github.com/theos/theos.git
+          - scheme: roothide
+            theos: https://github.com/roothide/theos.git
     steps:
       - uses: actions/checkout@v4
 
-      - name: 安装依赖
+      - name: 依赖
         run: |
-          set -e
-          brew install ldid xz 2>/dev/null || true
-          which dpkg-deb || brew install dpkg 2>/dev/null || true
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq make git curl unzip xz-utils dpkg-dev fakeroot libssl-dev 2>&1 | tail -2
 
-      - name: 安装 Theos
+      - name: Theos（${{ matrix.scheme }} 用 ${{ matrix.theos }}）+ iOS 工具链 + SDK
         run: |
           set -e
           export THEOS=$HOME/theos
-          git clone --recursive --depth 1 https://github.com/theos/theos.git "$THEOS"
+          git clone --recursive --depth 1 ${{ matrix.theos }} "$THEOS"
           curl -L https://github.com/theos/sdks/archive/master.zip -o /tmp/sdks.zip
           unzip -q /tmp/sdks.zip -d /tmp
           mkdir -p "$THEOS/sdks"
           mv /tmp/sdks-master/*.sdk "$THEOS/sdks/"
+          mkdir -p "$THEOS/toolchain"
+          curl -L https://github.com/L1ghtmann/llvm-project/releases/latest/download/iOSToolchain-x86_64.tar.xz -o /tmp/tc.tar.xz
+          tar -xJf /tmp/tc.tar.xz -C "$THEOS/toolchain/"
           echo "THEOS=$THEOS" >> "$GITHUB_ENV"
-          echo "$THEOS/bin" >> "$GITHUB_PATH"
+          "$THEOS/toolchain/linux/iphone/bin/clang" --version | head -2
 
       - name: 编译 ${{ matrix.scheme }}
         run: |
-          set -e
-          set -o pipefail
-          make clean package THEOS_PACKAGE_SCHEME=${{ matrix.scheme }} THEOS_PACKAGE_DEBUG=0 2>&1 | tee /tmp/build.log | tail -40
+          set -eo pipefail
+          make clean package THEOS_PACKAGE_SCHEME=${{ matrix.scheme }} THEOS_PACKAGE_DEBUG=0 2>&1 | tail -40
+          ls -l packages/
 
       - name: 整理产物
         run: |
-          set -e
+          set -eo pipefail
           ver=$(grep -E '^Version:' control | awk '{print $2}' | tr -d ' ')
           mkdir -p out
-          ls -l packages/
           deb=$(ls packages/*.deb | head -1)
           dst="out/JiboTheme-${ver}-test-${{ matrix.scheme }}.deb"
           cp "$deb" "$dst"
           echo "== $dst"
-          dpkg-deb -I "$dst" 2>/dev/null | sed -n '1,20p' || true
-          echo "内置主题 png 数：$(dpkg-deb -c "$dst" 2>/dev/null | grep -c png || true)"
+          dpkg-deb -I "$dst" | sed -n '1,14p'
+          echo "png: $(dpkg-deb -c "$dst" | grep -c '\.png')"
+          dpkg-deb -c "$dst" | grep -E 'dylib|plist|config.json' | head -8
           ls -l out
 
       - uses: actions/upload-artifact@v4
