@@ -121,6 +121,8 @@ static void WXTSwapColors(NSString *themeDir, BOOL restore) {
     }
 }
 
+static void WXTRefresh(void);
+
 static void WXTApplyTheme(NSString *name) {
     WXTWriteTheme(name);
     if (name.length) WXTSwapColors([WXTBaseDir() stringByAppendingPathComponent:name], NO);
