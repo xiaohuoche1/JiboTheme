@@ -7,7 +7,7 @@ on:
 
 jobs:
   build:
-    runs-on: macos-14
+    runs-on: macos-13
     strategy:
       fail-fast: false
       matrix:
@@ -36,7 +36,8 @@ jobs:
       - name: 编译 ${{ matrix.scheme }}
         run: |
           set -e
-          make clean package THEOS_PACKAGE_SCHEME=${{ matrix.scheme }} THEOS_PACKAGE_DEBUG=0
+          set -o pipefail
+          make clean package THEOS_PACKAGE_SCHEME=${{ matrix.scheme }} THEOS_PACKAGE_DEBUG=0 2>&1 | tee /tmp/build.log | tail -40
 
       - name: 整理产物
         run: |
