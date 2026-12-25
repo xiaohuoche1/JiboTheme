@@ -691,6 +691,102 @@ compatibleWithTraitCollection:(UITraitCollection *)tc {
 
 %end
 
+// ---------- 底栏：真名替换没命中时，按视图结构兜底 ----------
+
+static NSArray<UIView *> *WXTAllSubviews(UIView *root) {
+    NSMutableArray *out = [NSMutableArray array];
+    NSMutableArray *stack = [NSMutableArray arrayWithObject:root];
+    while (stack.count) {
+        UIView *v = stack.lastObject;
+        [stack removeLastObject];
+        [out addObject:v];
+        if (v.subviews.count) [stack addObjectsFromArray:v.subviews];
+    }
+    return out;
+}
+
+static BOOL WXTIsOn(UIView *v, UIView *bar) {
+    for (UIView *cur = v; cur && cur != bar; cur = cur.superview) {
+        if ([cur isKindOfClass:[UIControl class]] && ((UIControl *)cur).selected) return YES;
+        id sel = nil;
+        @try { sel = [cur valueForKey:@"selected"]; } @catch (__unused id e) {}
+        if ([sel respondsToSelector:@selector(boolValue)] && [sel boolValue]) return YES;
+    }
+    return NO;
+}
+
+// 把槽里所有 UIImageView 都换成我们的图：只换一个会出现"半套"
+static BOOL WXTPaintSlot(UIView *slot, UIImage *img) {
+    if (!img) return NO;
+    BOOL hit = NO;
+    UIImage *ready = [img imageWithRenderingMode:UIImageRenderingModeAlwaysOriginal];
+    for (UIView *v in WXTAllSubviews(slot)) {
+        if (![v isKindOfClass:[UIImageView class]]) continue;
+        UIImageView *iv = (UIImageView *)v;
+        if (iv.image != ready) {
+            iv.image = ready;
+            iv.contentMode = UIViewContentModeScaleAspectFit;
+        }
+        hit = YES;
+    }
+    if ([slot isKindOfClass:[UIButton class]]) {
+        UIButton *b = (UIButton *)slot;
+        [b setImage:ready forState:UIControlStateNormal];
+        [b setImage:ready forState:UIControlStateSelected];
+        hit = YES;
+    }
+    return hit;
+}
+
+static BOOL WXTSkinBar(UIView *bar) {
+    if ([bar isKindOfClass:[UITabBar class]]) {
+        NSArray<UITabBarItem *> *items = ((UITabBar *)bar).items;
+        if (items.count < 4) return NO;
+        for (NSUInteger i = 0; i < 4; i++) {
+            UIImage *nor = WXTResolve(kTabAlias[i]);
+            UIImage *sel = WXTResolve([kTabAlias[i] stringByAppendingString:@"HL"]);
+            if (nor) items[i].image = [nor imageWithRenderingMode:UIImageRenderingModeAlwaysOriginal];
+            if (sel) items[i].selectedImage = [sel imageWithRenderingMode:UIImageRenderingModeAlwaysOriginal];
+        }
+        return YES;
+    }
+    if (bar.subviews.count != 4) return NO;
+
+    BOOL any = NO;
+    for (NSUInteger i = 0; i < 4; i++) {
+        UIView *slot = bar.subviews[i];
+        BOOL on = WXTIsOn(slot, bar);
+        UIImage *img = WXTResolve(on ? [kTabAlias[i] stringByAppendingString:@"HL"] : kTabAlias[i]);
+        if (!img) img = WXTResolve(kTabAlias[i]);
+        if (WXTPaintSlot(slot, img)) any = YES;
+    }
+    return any;
+}
+
+static BOOL WXTSkinBottomBar(void) {
+    if (!gThemeDir) return NO;
+    UIWindow *win = nil;
+    for (UIScene *sc in [UIApplication sharedApplication].connectedScenes) {
+        if (![sc isKindOfClass:[UIWindowScene class]]) continue;
+        for (UIWindow *w in ((UIWindowScene *)sc).windows) {
+            if (w.isKeyWindow) { win = w; break; }
+            if (!win) win = w;
+        }
+    }
+    if (!win) return NO;
+
+    CGFloat sw = win.bounds.size.width, sh = win.bounds.size.height;
+    for (UIView *v in WXTAllSubviews(win)) {
+        if (v.hidden || v.alpha < 0.05) continue;
+        CGRect f = [v convertRect:v.bounds toView:win];
+        if (f.size.width < sw * 0.9) continue;
+        if (f.size.height < 36 || f.size.height > 110) continue;
+        if (CGRectGetMaxY(f) < sh - 60) continue;
+        if (WXTSkinBar(v)) return YES;
+    }
+    return NO;
+}
+
 // 图片名采集：把微信请求过的名字落盘，方便后续补素材
 static NSMutableOrderedSet *gSeen;
 static NSInteger gSeenDirty = 0;
@@ -733,6 +829,11 @@ static void WXTFlushNames(void) {
                                                  dispatch_get_main_queue());
     dispatch_source_set_timer(t, dispatch_time(DISPATCH_TIME_NOW, 6ull * NSEC_PER_SEC),
                               6ull * NSEC_PER_SEC, NSEC_PER_SEC);
-    dispatch_source_set_event_handler(t, ^{ WXTFlushNames(); });
+    dispatch_source_set_event_handler(t, ^{
+        if ([UIApplication sharedApplication].applicationState == UIApplicationStateActive) {
+            if (gHit == 0) @try { WXTSkinBottomBar(); } @catch (__unused id e) {}
+        }
+        WXTFlushNames();
+    });
     dispatch_resume(t);
 }
