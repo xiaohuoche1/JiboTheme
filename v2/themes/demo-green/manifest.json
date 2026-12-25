@@ -1,0 +1,38 @@
+{
+  "id": "jibo-green",
+  "name": "季伯绿",
+  "author": "季伯腾",
+  "version": "1.0.0",
+  "desc": "官方示例主题：微信绿主色调。底栏四图标（含微信 8.0.50 实测真名 icons_outlined_chats 等）、聊天气泡、聊天背景、朋友圈封面、我页头图。",
+  "cover": "cover.png",
+  "images": {
+    "tab.wechat": "images/icons_outlined_chats.png",
+    "tab.wechat.sel": "images/icons_filled_chats.png",
+    "tab.contacts": "images/icons_outlined_contacts.png",
+    "tab.contacts.sel": "images/icons_filled_contacts.png",
+    "tab.discover": "images/icons_outlined_discover.png",
+    "tab.discover.sel": "images/icons_filled_discover.png",
+    "tab.me": "images/icons_outlined_me.png",
+    "tab.me.sel": "images/icons_filled_me.png",
+    "chat.background": "images/ChatBackground.png",
+    "chat.bubble.self": "images/ChatBubble_Self.png",
+    "chat.bubble.other": "images/ChatBubble_Other.png",
+    "sns.cover": "images/Sns_Cover.png",
+    "me.header.bg": "images/Me_Header_Background.png"
+  },
+  "colors": {
+    "nav.bar": "#1AAD19",
+    "nav.tint": "#FFFFFF",
+    "tab.bar": "#F7F7F7",
+    "tab.tint": "#1AAD19",
+    "tab.tint.unselected": "#7F7F7F",
+    "chat.background": "#DEEBDC",
+    "chat.bubble.self": "#5FEC69",
+    "chat.bubble.other": "#FAFCF8",
+    "chat.input.bg": "#F7F7F7",
+    "cell.background": "#FFFFFF",
+    "cell.separator": "#E5E5E5",
+    "me.header": "#1AAD19",
+    "search.bar": "#EEEEEE"
+  }
+}
